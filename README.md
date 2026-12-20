@@ -1,4 +1,5 @@
-# TP4 — Conteneurisation et orchestration d'une application 3-tiers avec Docker et Kubernetes
+# Conteneurisation et orchestration d'une application 3-tiers avec Docker et Kubernetes
+![Description de l'image](architecture.png)
 
 ## 1. Présentation du projet
 
