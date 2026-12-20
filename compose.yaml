@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: produits
+      POSTGRES_USER: tpuser
+      POSTGRES_PASSWORD: tp12345
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tpuser -d produits"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    image: tp-api:v1
+    build: ./backend
+    environment:
+      DB_HOST: db
+      POSTGRES_DB: produits
+      POSTGRES_USER: tpuser
+      POSTGRES_PASSWORD: tp12345
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - frontend_net
+
+  frontend:
+    image: tp-frontend:v1
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    networks:
+      - frontend_net
+
+networks:
+  backend_net:
+  frontend_net:
+
+volumes:
+  postgres_data:

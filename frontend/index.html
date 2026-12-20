@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>TP - Gestion des produits</title>
+</head>
+<body>
+    <h1>Gestion des produits</h1>
+    <input id="nom" placeholder="Nom du produit">
+    <button onclick="ajouter()">Ajouter</button>
+    <ul id="liste"></ul>
+    <script>
+        async function charger() {
+            const r = await fetch("/api/produits");
+            const produits = await r.json();
+            document.getElementById("liste").replaceChildren();
+            for (const p of produits) {
+                const li = document.createElement("li");
+                li.textContent = p.id + " - " + p.nom;
+                document.getElementById("liste").appendChild(li);
+            }
+        }
+        async function ajouter() {
+            const champ = document.getElementById("nom");
+            const nom = champ.value.trim();
+            if (!nom) return;
+            const r = await fetch("/api/produits", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({nom})
+            });
+            if (!r.ok) {
+                alert("Impossible d'ajouter le produit");
+                return;
+            }
+            champ.value = "";
+            await charger();
+        }
+        charger();
+    </script>
+</body>
+</html>
