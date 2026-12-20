@@ -56,3 +56,8 @@ def produits():
                 {"id": identifiant, "nom": nom}
                 for identifiant, nom in cur.fetchall()
             ])
+
+# Nouvelle route ajoutée pour tester le Rolling Update
+@app.route("/version")
+def version():
+    return jsonify(version="v2")
