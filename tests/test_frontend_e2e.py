@@ -52,13 +52,17 @@ def test_frontend_end_to_end():
         assert items.nth(0).inner_text() == "1 - Clavier"
         assert items.nth(1).inner_text() == "2 - Souris"
 
-        # 5. Validation > 100 caractères -> alert()
+        # Aucune erreur console attendue avant le test d'erreur 400 volontaire
+        assert console_errors == [], f"Erreurs console inattendues: {console_errors}"
+
+        # 5. Validation > 100 caractères -> alert() (provoque un HTTP 400 attendu)
         dialogs = []
         page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         page.locator("#nom").fill("a" * 101)
         page.get_by_role("button", name="Ajouter").click()
         page.wait_for_timeout(500)
         assert "Impossible d'ajouter le produit" in dialogs
+        console_errors.clear()
 
         # 6. Sécurité XSS : textContent doit échapper le HTML/script
         xss_payload = "<img src=x onerror=\"window.__xss=true\">"
