@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  lint-and-validate:
+    name: Validation Python & Compose
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Configurer Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Vérifier la syntaxe Python
+        run: python -m py_compile backend/app.py
+
+      - name: Valider compose.yaml
+        run: docker compose config -q
+
+  docker-compose-test:
+    name: Test d'intégration Docker Compose
+    runs-on: ubuntu-latest
+    needs: lint-and-validate
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Construire et démarrer les services
+        run: docker compose up -d --build
+
+      - name: Attendre que l'application soit prête
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/ >/dev/null 2>&1 && \
+               docker compose exec -T api python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')" >/dev/null 2>&1; then
+              echo "Services prêts"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timeout en attendant les services"
+          docker compose logs
+          exit 1
+
+      - name: Tester les endpoints Frontend & API
+        run: |
+          set -e
+          curl -fsS http://localhost:8080/ >/dev/null
+
+          docker compose exec -T api python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:5000/health').read().decode())"
+          docker compose exec -T api python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:5000/version').read().decode())"
+
+          STATUS=$(curl -s -o /tmp/post_resp.json -w "%{http_code}" -X POST http://localhost:8080/api/produits \
+            -H "Content-Type: application/json" \
+            -d '{"nom":"ProduitCI"}')
+          echo "POST /api/produits -> HTTP $STATUS"
+          test "$STATUS" -eq 201
+
+          curl -fsS http://localhost:8080/api/produits | grep -q "ProduitCI"
+
+      - name: Nettoyer Docker Compose
+        if: always()
+        run: docker compose down -v
+
+  k8s-kind-test:
+    name: Test de déploiement Kubernetes (kind)
+    runs-on: ubuntu-latest
+    needs: lint-and-validate
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Construire les images Docker
+        run: |
+          docker build -t tp-api:v1 ./backend
+          docker build -t tp-frontend:v1 ./frontend
+
+      - name: Installer kind
+        run: |
+          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.26.0/kind-linux-amd64
+          chmod +x ./kind
+          sudo mv ./kind /usr/local/bin/kind
+
+      - name: Créer le cluster kind
+        run: kind create cluster --name tp-k8s
+
+      - name: Charger les images dans kind
+        run: |
+          kind load docker-image tp-api:v1 --name tp-k8s
+          kind load docker-image tp-frontend:v1 --name tp-k8s
+
+      - name: Déployer les manifestes Kubernetes
+        run: |
+          kubectl create namespace tp
+          kubectl config set-context --current --namespace=tp
+          kubectl apply -f k8s/01-database.yaml
+          kubectl apply -f k8s/02-api.yaml
+          kubectl apply -f k8s/03-frontend.yaml
+
+      - name: Attendre le déploiement des pods
+        run: |
+          kubectl rollout status deployment/db --timeout=120s
+          kubectl rollout status deployment/api --timeout=120s
+          kubectl rollout status deployment/frontend --timeout=120s
+          kubectl get all
+
+      - name: Tester l'application via port-forward
+        run: |
+          kubectl port-forward service/frontend 8081:80 >/tmp/pf.log 2>&1 &
+          PF_PID=$!
+          trap "kill $PF_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 15); do
+            if curl -fsS http://localhost:8081/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://localhost:8081/ >/dev/null
+          curl -fsS http://localhost:8081/api/produits
+
+      - name: Supprimer le cluster kind
+        if: always()
+        run: kind delete cluster --name tp-k8s
