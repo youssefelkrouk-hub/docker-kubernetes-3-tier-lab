@@ -11,6 +11,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  packages: write
 
 concurrency:
   group: pages
@@ -184,3 +185,37 @@ jobs:
       - name: Déployer sur GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  push-docker-images:
+    name: CD - Publier les images Docker sur GHCR
+    runs-on: ubuntu-latest
+    needs: [lint-and-test, docker-compose-test, k8s-kind-test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Connexion à GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construire et pousser l'image API
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/tp-api:latest
+            ghcr.io/${{ github.repository }}/tp-api:${{ github.sha }}
+
+      - name: Construire et pousser l'image Frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/tp-frontend:latest
+            ghcr.io/${{ github.repository }}/tp-frontend:${{ github.sha }}
