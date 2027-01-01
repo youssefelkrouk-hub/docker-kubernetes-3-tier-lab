@@ -1,4 +1,4 @@
-name: CI
+name: CI/CD
 
 on:
   push:
@@ -7,9 +7,18 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
 jobs:
-  lint-and-validate:
-    name: Validation Python & Compose
+  lint-and-test:
+    name: Validation & Tests unitaires (pytest)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout du dépôt
@@ -20,19 +29,36 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Installer les dépendances & pytest
+        run: |
+          pip install -r backend/requirements.txt pytest
+
       - name: Vérifier la syntaxe Python
         run: python -m py_compile backend/app.py
+
+      - name: Exécuter les tests unitaires backend (pytest)
+        run: PYTHONPATH=backend pytest backend/tests -v
 
       - name: Valider compose.yaml
         run: docker compose config -q
 
   docker-compose-test:
-    name: Test d'intégration Docker Compose
+    name: Tests Docker Compose & Frontend E2E (Playwright)
     runs-on: ubuntu-latest
-    needs: lint-and-validate
+    needs: lint-and-test
     steps:
       - name: Checkout du dépôt
         uses: actions/checkout@v4
+
+      - name: Configurer Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installer pytest & Playwright
+        run: |
+          pip install pytest playwright
+          playwright install chromium
 
       - name: Construire et démarrer les services
         run: docker compose up -d --build
@@ -51,21 +77,17 @@ jobs:
           docker compose logs
           exit 1
 
-      - name: Tester les endpoints Frontend & API
+      - name: Valider la configuration NGINX
+        run: docker compose exec -T frontend nginx -t
+
+      - name: Exécuter les tests E2E Frontend (Playwright)
+        run: pytest tests/test_frontend_e2e.py -v
+
+      - name: Vérifier les endpoints API (/health & /version)
         run: |
           set -e
-          curl -fsS http://localhost:8080/ >/dev/null
-
           docker compose exec -T api python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:5000/health').read().decode())"
           docker compose exec -T api python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:5000/version').read().decode())"
-
-          STATUS=$(curl -s -o /tmp/post_resp.json -w "%{http_code}" -X POST http://localhost:8080/api/produits \
-            -H "Content-Type: application/json" \
-            -d '{"nom":"ProduitCI"}')
-          echo "POST /api/produits -> HTTP $STATUS"
-          test "$STATUS" -eq 201
-
-          curl -fsS http://localhost:8080/api/produits | grep -q "ProduitCI"
 
       - name: Nettoyer Docker Compose
         if: always()
@@ -74,7 +96,7 @@ jobs:
   k8s-kind-test:
     name: Test de déploiement Kubernetes (kind)
     runs-on: ubuntu-latest
-    needs: lint-and-validate
+    needs: lint-and-test
     steps:
       - name: Checkout du dépôt
         uses: actions/checkout@v4
@@ -132,3 +154,33 @@ jobs:
       - name: Supprimer le cluster kind
         if: always()
         run: kind delete cluster --name tp-k8s
+
+  deploy-frontend-pages:
+    name: CD - Déployer le frontend sur GitHub Pages
+    runs-on: ubuntu-latest
+    needs: [lint-and-test, docker-compose-test, k8s-kind-test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Préparer l'artefact statique
+        run: |
+          mkdir -p _site
+          cp frontend/index.html _site/index.html
+          touch _site/.nojekyll
+
+      - name: Configurer GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Uploader l'artefact GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Déployer sur GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
